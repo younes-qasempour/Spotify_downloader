@@ -58,7 +58,12 @@ export function CommandPalette() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "l")
+      ) {
         e.preventDefault();
         toggleCommandPalette();
       } else if (e.key === "Escape" && open) {

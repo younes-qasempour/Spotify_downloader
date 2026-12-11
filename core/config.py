@@ -27,7 +27,7 @@ SECRET_KEYS: Set[str] = {
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "version": CONFIG_VERSION,
-    "source_engine": "musilon",  # "musilon" or "melobot"
+    "source_engine": "melobot",  # "musilon" or "melobot"
     "musilon": {
         "session_cookie": "",
         "username": "",

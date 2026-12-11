@@ -197,13 +197,13 @@ export function MiniPlayerStudioTabs() {
   return (
     <div className="flex flex-1 min-h-0 flex-col border-t border-white/[0.08] bg-black/25">
       {/* Studio Tabs Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 py-1.5 border-b border-white/[0.06]">
-        <div className="flex items-center gap-1">
+      <div className="flex shrink-0 items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-white/[0.06] overflow-x-auto">
+        <div className="flex items-center gap-1 min-w-0">
           {(
             [
               ["lyrics", "Lyrics", Subtitles],
-              ["queue", `Up Next (${queue.length})`, ListMusic],
-              ["eq", "Quick EQ", SlidersHorizontal],
+              ["queue", `Queue (${queue.length})`, ListMusic],
+              ["eq", "EQ", SlidersHorizontal],
             ] as const
           ).map(([id, label, Icon]) => {
             const active = activeTab === id;
@@ -213,13 +213,13 @@ export function MiniPlayerStudioTabs() {
                 type="button"
                 onClick={() => setActiveTab(id)}
                 className={cn(
-                  "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                  "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer",
                   active
                     ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"
                     : "text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.04] border border-transparent"
                 )}
               >
-                <Icon className="h-3 w-3" />
+                <Icon className="h-3 w-3 shrink-0" />
                 {label}
               </button>
             );

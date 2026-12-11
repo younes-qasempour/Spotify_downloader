@@ -500,13 +500,17 @@ async def get_playlist_detail(
     genre_filter = (
         "" if genre.strip().lower() in ("", "all genres") else genre.strip()
     )
+    clean_search = search.strip()
 
-    rows = backend.archive_manager.get_saved_playlist_tracks(
-        playlist_id,
-        status=status_filter,
-        search_query=search.strip(),
-        genre_filter=genre_filter,
-    )
+    if not status_filter and not clean_search and not genre_filter:
+        rows = all_tracks
+    else:
+        rows = backend.archive_manager.get_saved_playlist_tracks(
+            playlist_id,
+            status=status_filter,
+            search_query=clean_search,
+            genre_filter=genre_filter,
+        )
     rows = _sort_playlist_tracks(rows, sort)
     formatted_tracks = [_format_playlist_track_row(r) for r in rows]
 

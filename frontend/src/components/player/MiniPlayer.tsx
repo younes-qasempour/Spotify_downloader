@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Disc3,
+  Eye,
   Loader2,
+  Maximize2,
   Minus,
-  PanelBottomClose,
   Pause,
   Pin,
   PinOff,
@@ -22,23 +23,77 @@ import { MiniPlayerStudioTabs } from "@/components/player/MiniPlayerStudioTabs";
 import { SpectrumVisualizerCanvas } from "@/components/player/SpectrumVisualizerCanvas";
 import { QualityBadge } from "@/components/ui/badge";
 import {
-  hideDesktopToTray,
+  exitDesktopMiniPlayer,
   minimizeDesktopWindow,
   resizeDesktopMiniPlayer,
   setDesktopAlwaysOnTop,
+  setDesktopMiniOpacity,
   startDesktopResizeDragging,
+  startDesktopWindowDragging,
   type DesktopResizeDirection,
 } from "@/lib/desktop";
+import {
+  handleSpotifyPlaybackShortcut,
+  isTextInputTarget,
+} from "@/lib/spotifyShortcuts";
 import { cn, formatDuration } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
 import { usePlayerStore } from "@/stores/playerStore";
 
 const STORAGE_KEY = "flacify.miniPlayer.v1";
+const PREFS_STORAGE_KEY = "flacify.miniPlayer.prefs.v1";
 
-const MIN_WIDTH = 300;
+const MIN_WIDTH = 210;
 const MAX_WIDTH = 920;
-const MIN_HEIGHT = 152;
+const MIN_HEIGHT = 56;
 const MAX_HEIGHT = 900;
+
+export type MiniOnTopMode = "never" | "always" | "while_playing";
+
+interface MiniPlayerPrefs {
+  onTopMode: MiniOnTopMode;
+  opacity: number;
+}
+
+const OPACITY_STEPS = [1, 0.85, 0.7, 0.55] as const;
+const ON_TOP_CYCLE: MiniOnTopMode[] = ["never", "always", "while_playing"];
+const ON_TOP_LABELS: Record<MiniOnTopMode, string> = {
+  never: "On Top: Off",
+  always: "On Top: Always",
+  while_playing: "On Top: While Playing",
+};
+
+function loadMiniPrefs(): MiniPlayerPrefs {
+  if (typeof window === "undefined") return { onTopMode: "always", opacity: 1 };
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return { onTopMode: "always", opacity: 1 };
+    const parsed = JSON.parse(raw) as Partial<MiniPlayerPrefs>;
+    const mode: MiniOnTopMode =
+      parsed.onTopMode === "never" ||
+      parsed.onTopMode === "always" ||
+      parsed.onTopMode === "while_playing"
+        ? parsed.onTopMode
+        : "always";
+    const op =
+      typeof parsed.opacity === "number" &&
+      parsed.opacity >= 0.4 &&
+      parsed.opacity <= 1
+        ? parsed.opacity
+        : 1;
+    return { onTopMode: mode, opacity: op };
+  } catch {
+    return { onTopMode: "always", opacity: 1 };
+  }
+}
+
+function saveMiniPrefs(prefs: MiniPlayerPrefs): void {
+  try {
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 export interface MiniPlayerGeometry {
   width: number;
@@ -48,16 +103,17 @@ export interface MiniPlayerGeometry {
 }
 
 const DEFAULT_GEOMETRY: MiniPlayerGeometry = {
-  width: 416,
-  height: 548,
+  width: 256,
+  height: 64,
   x: 32,
   y: 72,
 };
 
 const PRESETS = [
-  { id: "micro", label: "Micro", width: 384, height: 156 },
-  { id: "card", label: "Art", width: 360, height: 396 },
-  { id: "studio", label: "Studio", width: 432, height: 584 },
+  { id: "tiny", label: "Tiny", width: 256, height: 64 },
+  { id: "micro", label: "Micro", width: 328, height: 114 },
+  { id: "card", label: "Art", width: 320, height: 360 },
+  { id: "studio", label: "Studio", width: 420, height: 560 },
 ] as const;
 
 export function loadSavedMiniGeometry(): MiniPlayerGeometry {
@@ -94,9 +150,10 @@ function saveMiniGeometry(geo: MiniPlayerGeometry): void {
 
 interface MiniPlayerProps {
   mode: "desktop" | "web";
+  isRemoteWindow?: boolean;
 }
 
-export function MiniPlayer({ mode }: MiniPlayerProps) {
+export function MiniPlayer({ mode, isRemoteWindow = false }: MiniPlayerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [geo, setGeo] = useState<MiniPlayerGeometry>(() => loadSavedMiniGeometry());
   const [measuredSize, setMeasuredSize] = useState({
@@ -124,9 +181,55 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
   const cycleRepeat = usePlayerStore((s) => s.cycleRepeat);
 
   const setMiniPlayerOpen = useAppStore((s) => s.setMiniPlayerOpen);
-  const miniPlayerPinned = useAppStore((s) => s.miniPlayerPinned);
-  const toggleMiniPlayerPinned = useAppStore((s) => s.toggleMiniPlayerPinned);
   const ambientColor = useAppStore((s) => s.ambientColor);
+
+  const [prefs, setPrefs] = useState<MiniPlayerPrefs>(() => loadMiniPrefs());
+  const [hovered, setHovered] = useState(false);
+  const [statusPill, setStatusPill] = useState<string | null>(null);
+  const statusTimerRef = useRef<number | null>(null);
+
+  const showStatusPill = (text: string) => {
+    setStatusPill(text);
+    if (statusTimerRef.current !== null) {
+      window.clearTimeout(statusTimerRef.current);
+    }
+    statusTimerRef.current = window.setTimeout(() => {
+      setStatusPill(null);
+      statusTimerRef.current = null;
+    }, 1400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (statusTimerRef.current !== null) {
+        window.clearTimeout(statusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const cycleOnTopMode = () => {
+    setPrefs((prev) => {
+      const idx = ON_TOP_CYCLE.indexOf(prev.onTopMode);
+      const nextMode = ON_TOP_CYCLE[(idx + 1) % ON_TOP_CYCLE.length];
+      const next = { ...prev, onTopMode: nextMode };
+      saveMiniPrefs(next);
+      showStatusPill(ON_TOP_LABELS[nextMode]);
+      return next;
+    });
+  };
+
+  const cycleOpacity = () => {
+    setPrefs((prev) => {
+      const idx = OPACITY_STEPS.findIndex(
+        (v) => Math.abs(v - prev.opacity) < 0.02
+      );
+      const nextOp = OPACITY_STEPS[(idx + 1) % OPACITY_STEPS.length];
+      const next = { ...prev, opacity: nextOp };
+      saveMiniPrefs(next);
+      showStatusPill(`Opacity: ${Math.round(nextOp * 100)}%`);
+      return next;
+    });
+  };
 
   const isDesktop = mode === "desktop";
 
@@ -160,12 +263,21 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
     return () => observer.disconnect();
   }, [isDesktop]);
 
-  // Sync pinned state with desktop OS window Always-on-Top
+  // Sync PotPlayer-style Always-on-Top mode ("never" | "always" | "while_playing")
   useEffect(() => {
-    if (isDesktop) {
-      void setDesktopAlwaysOnTop(miniPlayerPinned);
-    }
-  }, [isDesktop, miniPlayerPinned]);
+    if (!isDesktop) return;
+    const effectiveOnTop =
+      prefs.onTopMode === "always" ||
+      (prefs.onTopMode === "while_playing" && isPlaying);
+    void setDesktopAlwaysOnTop(effectiveOnTop);
+  }, [isDesktop, prefs.onTopMode, isPlaying]);
+
+  // Sync native Win32 window opacity (auto-restores to 100% on hover like PotPlayer)
+  useEffect(() => {
+    if (!isDesktop) return;
+    const effectiveOpacity = hovered ? 1 : prefs.opacity;
+    void setDesktopMiniOpacity(effectiveOpacity);
+  }, [isDesktop, prefs.opacity, hovered]);
 
   const effectiveDuration = durationSec || currentTrack?.durationSec || 0;
   const progressPct =
@@ -173,12 +285,14 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
       ? Math.min(100, Math.max(0, (currentTimeSec / effectiveDuration) * 100))
       : 0;
 
-  const tier: "micro" | "card" | "studio" =
-    measuredSize.height < 230
-      ? "micro"
-      : measuredSize.height < 420
-        ? "card"
-        : "studio";
+  const tier: "tiny" | "micro" | "card" | "studio" =
+    measuredSize.height < 96
+      ? "tiny"
+      : measuredSize.height < 220
+        ? "micro"
+        : measuredSize.height < 410
+          ? "card"
+          : "studio";
 
   // Keep viewport anchored at (0, 0) on mount and tier switches
   useEffect(() => {
@@ -188,37 +302,26 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
     }
   }, [tier]);
 
-  // Keyboard shortcuts inside Mini Player (Escape exits to Full Studio; Arrows seek)
+  // Keyboard shortcuts inside Mini Player (Escape closes; Spotify playback shortcuts when in dedicated window)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.target instanceof HTMLElement &&
-        (["input", "textarea", "select"].includes(e.target.tagName.toLowerCase()) ||
-          e.target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isTextInputTarget(e.target)) return;
 
       if (e.key === "Escape") {
         e.preventDefault();
-        useAppStore.getState().setMiniPlayerOpen(false);
+        if (isRemoteWindow) void exitDesktopMiniPlayer();
+        else useAppStore.getState().setMiniPlayerOpen(false);
         return;
       }
 
-      if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        const st = usePlayerStore.getState();
-        const dur = st.durationSec || st.currentTrack?.durationSec || 0;
-        if (!st.currentTrack || dur <= 0) return;
-        e.preventDefault();
-        const step = e.shiftKey ? 10 : 5;
-        const delta = e.key === "ArrowRight" ? step : -step;
-        st.seek(Math.max(0, Math.min(dur, st.currentTimeSec + delta)));
+      if (isRemoteWindow) {
+        handleSpotifyPlaybackShortcut(e);
       }
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isRemoteWindow]);
 
   const applyPreset = (w: number, h: number) => {
     if (isDesktop) {
@@ -236,10 +339,14 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
     }
   };
 
-  // Web floating drag & 8-direction resize
+  // Web floating drag & desktop window drag
   const handleWebHeaderDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDesktop || e.button !== 0) return;
+    if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest("button, input, a")) return;
+    if (isDesktop) {
+      void startDesktopWindowDragging();
+      return;
+    }
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
@@ -404,6 +511,8 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
   return (
     <div
       ref={containerRef}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       style={
         isDesktop
           ? undefined
@@ -417,27 +526,24 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
       className={cn(
         "flex flex-col overflow-hidden bg-panel text-zinc-100 select-none",
         isDesktop
-          ? "fixed inset-0 h-full w-full border border-white/[0.10]"
-          : "fixed z-50 rounded-2xl border border-white/15 shadow-[0_24px_70px_-10px_rgba(0,0,0,0.9)] backdrop-blur-2xl"
+          ? "fixed inset-0 h-full w-full border border-white/[0.12]"
+          : "fixed z-50 rounded-2xl border border-white/15 shadow-[0_24px_70px_-10px_rgba(0,0,0,0.9)]"
       )}
     >
       {/* Dynamic Ambient Artwork Backdrop */}
-      {coverSrc && !coverFailed && (
-        <div
-          className="pointer-events-none absolute inset-0 opacity-25 blur-3xl scale-125 transition-opacity duration-500"
-          style={{
-            backgroundImage: `url("${coverSrc}")`,
-            backgroundSize: "cover",
-            backgroundPosition: "center",
-          }}
-        />
-      )}
       <div
         className="pointer-events-none absolute inset-0"
         style={{
-          background: `radial-gradient(480px circle at 20% 0%, rgba(${r}, ${g}, ${b}, 0.22), rgba(9, 10, 15, 0.9) 70%)`,
+          background: `radial-gradient(420px circle at 18% 0%, rgba(${r}, ${g}, ${b}, 0.24), rgba(9, 10, 15, 0.96) 72%)`,
         }}
       />
+
+      {/* Brief Mode Status Pill (PotPlayer On-Top / Opacity feedback) */}
+      {statusPill && (
+        <div className="pointer-events-none absolute left-1/2 top-1.5 z-40 -translate-x-1/2 rounded-full border border-emerald-500/35 bg-zinc-950/95 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300 shadow-lg whitespace-nowrap">
+          {statusPill}
+        </div>
+      )}
 
       {/* 8-Direction Resize Handles */}
       {(
@@ -471,127 +577,303 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
         </svg>
       </div>
 
-      {/* Header / Drag Region */}
-      <div
-        data-tauri-drag-region={isDesktop ? true : undefined}
-        onPointerDown={handleWebHeaderDrag}
-        onDoubleClick={(e) => {
-          if ((e.target as HTMLElement).closest("button, input, a")) return;
-          setMiniPlayerOpen(false);
-        }}
-        className={cn(
-          "relative z-20 flex h-10 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-black/35 px-2.5 backdrop-blur-md",
-          !isDesktop && "cursor-grab active:cursor-grabbing"
-        )}
-      >
+      {/* Header / Drag Region (Hidden in Ultra-Tiny mode to maximize space) */}
+      {tier !== "tiny" && (
         <div
           data-tauri-drag-region={isDesktop ? true : undefined}
-          className="flex items-center gap-1.5 min-w-0"
+          onPointerDown={handleWebHeaderDrag}
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest("button, input, a")) return;
+            if (isRemoteWindow) void exitDesktopMiniPlayer();
+            else setMiniPlayerOpen(false);
+          }}
+          className="relative z-20 flex h-8 shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.08] bg-black/40 px-2 cursor-grab active:cursor-grabbing"
         >
-          <span
-            className={cn(
-              "h-2 w-2 rounded-full shrink-0",
-              isPlaying
-                ? "bg-emerald-bright shadow-[0_0_8px_rgba(30,215,96,0.9)] animate-pulse"
-                : "bg-zinc-500"
-            )}
-          />
-          <span
+          <div
             data-tauri-drag-region={isDesktop ? true : undefined}
-            className="hidden min-[385px]:inline text-[11px] font-semibold tracking-tight text-zinc-200 truncate"
+            className="flex items-center gap-1.5 min-w-0"
           >
-            Flacify
-          </span>
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full shrink-0",
+                isPlaying
+                  ? "bg-emerald-bright shadow-[0_0_8px_rgba(30,215,96,0.9)] animate-pulse"
+                  : "bg-zinc-500"
+              )}
+            />
 
-          {/* Size Presets */}
-          <div className="flex items-center gap-0.5 rounded-lg bg-white/[0.05] p-0.5 border border-white/[0.07]">
-            {PRESETS.map((p) => {
-              const active =
-                (p.id === "micro" && tier === "micro") ||
-                (p.id === "card" && tier === "card") ||
-                (p.id === "studio" && tier === "studio");
-              return (
+            {/* Size Presets (single compact cycle button when window is narrow so icons never overlap) */}
+            {measuredSize.width < 305 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = PRESETS.findIndex((p) => p.id === tier);
+                  const next = PRESETS[(idx + 1) % PRESETS.length];
+                  applyPreset(next.width, next.height);
+                }}
+                className="rounded-md bg-emerald-500/20 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-medium text-emerald-300 hover:bg-emerald-500/30 transition-colors cursor-pointer whitespace-nowrap"
+                title="Click to cycle Mini Player size (Tiny → Micro → Art → Studio)"
+              >
+                {PRESETS.find((p) => p.id === tier)?.label ?? "Mini"} ▾
+              </button>
+            ) : (
+              <div className="flex items-center gap-0.5 rounded-md bg-white/[0.05] p-0.5 border border-white/[0.07] overflow-hidden">
+                {PRESETS.map((p) => {
+                  const active = p.id === tier;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => applyPreset(p.width, p.height)}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                        active
+                          ? "bg-emerald-500/25 text-emerald-300"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      )}
+                      title={`${p.label} (${p.width}×${p.height})`}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            {isDesktop ? (
+              <>
                 <button
-                  key={p.id}
                   type="button"
-                  onClick={() => applyPreset(p.width, p.height)}
+                  onClick={cycleOnTopMode}
                   className={cn(
-                    "rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors cursor-pointer",
-                    active
-                      ? "bg-emerald-500/25 text-emerald-300"
-                      : "text-zinc-400 hover:text-zinc-200"
+                    "relative h-6 w-6 flex items-center justify-center rounded-md transition-colors cursor-pointer",
+                    prefs.onTopMode === "always"
+                      ? "text-emerald-300 bg-emerald-500/20"
+                      : prefs.onTopMode === "while_playing"
+                        ? "text-sky-300 bg-sky-500/20"
+                        : "text-zinc-400 hover:bg-white/10 hover:text-white"
                   )}
-                  title={`${p.label} (${p.width}×${p.height})`}
+                  title={`${ON_TOP_LABELS[prefs.onTopMode]} — Click to cycle: Off → Always → While Playing`}
+                  aria-label="Cycle Always on Top Mode"
                 >
-                  {p.label}
+                  {prefs.onTopMode === "never" ? (
+                    <PinOff className="h-3.5 w-3.5" />
+                  ) : (
+                    <Pin className="h-3.5 w-3.5" />
+                  )}
+                  {prefs.onTopMode === "while_playing" && (
+                    <span
+                      className={cn(
+                        "absolute right-0.5 bottom-0.5 h-1.5 w-1.5 rounded-full",
+                        isPlaying ? "bg-sky-400" : "bg-zinc-500"
+                      )}
+                    />
+                  )}
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={cycleOpacity}
+                  className={cn(
+                    "h-6 w-6 flex items-center justify-center rounded-md transition-colors cursor-pointer",
+                    prefs.opacity < 1
+                      ? "text-amber-300 bg-amber-500/15"
+                      : "text-zinc-400 hover:bg-white/10 hover:text-white"
+                  )}
+                  title={`Window Opacity: ${Math.round(prefs.opacity * 100)}% (Click to cycle)`}
+                  aria-label="Cycle Window Opacity"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void minimizeDesktopWindow()}
+                  className="h-6 w-6 flex items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+                  title="Minimize"
+                  aria-label="Minimize Window"
+                >
+                  <Minus className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isRemoteWindow) void exitDesktopMiniPlayer();
+                else setMiniPlayerOpen(false);
+              }}
+              className="h-6 w-6 flex items-center justify-center rounded-md text-zinc-300 hover:bg-white/15 hover:text-white transition-colors cursor-pointer"
+              title="Close Mini Player"
+              aria-label="Close Mini Player"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
-
-        <div className="flex items-center gap-0.5 shrink-0">
-          {isDesktop ? (
-            <>
-              <button
-                type="button"
-                onClick={toggleMiniPlayerPinned}
-                className={cn(
-                  "h-7 w-7 flex items-center justify-center rounded-md transition-colors cursor-pointer",
-                  miniPlayerPinned
-                    ? "text-emerald-300 bg-emerald-500/15"
-                    : "text-zinc-400 hover:bg-white/10 hover:text-white"
-                )}
-                title={
-                  miniPlayerPinned
-                    ? "Always on Top: Enabled (Click to unpin)"
-                    : "Pin Always on Top"
-                }
-                aria-label="Toggle Always on Top"
-              >
-                {miniPlayerPinned ? (
-                  <Pin className="h-3.5 w-3.5" />
-                ) : (
-                  <PinOff className="h-3.5 w-3.5" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => void hideDesktopToTray()}
-                className="h-7 w-7 flex items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                title="Hide to System Tray"
-                aria-label="Hide to System Tray"
-              >
-                <PanelBottomClose className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void minimizeDesktopWindow()}
-                className="h-7 w-7 flex items-center justify-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
-                title="Minimize"
-                aria-label="Minimize Window"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-            </>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={() => setMiniPlayerOpen(false)}
-            className="h-7 w-7 flex items-center justify-center rounded-md text-zinc-300 hover:bg-white/15 hover:text-white transition-colors cursor-pointer"
-            title="Close Mini Player (Return to Studio · Alt+M)"
-            aria-label="Close Mini Player"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Main Content Area by Size Tier */}
       <div className="relative z-10 flex-1 min-h-0 flex flex-col overflow-hidden">
-        {tier === "micro" ? (
-          /* MICRO STRIP TIER (< 230px height) */
+        {tier === "tiny" ? (
+          /* ULTRA-TINY STRIP TIER (< 96px height, down to 210x56) */
+          <div
+            data-tauri-drag-region={isDesktop ? true : undefined}
+            onPointerDown={handleWebHeaderDrag}
+            onWheel={handleVolumeWheel}
+            className="group/tiny relative flex-1 min-h-0 flex items-center justify-between gap-2 px-2.5 pb-1 cursor-grab active:cursor-grabbing"
+          >
+            {/* Left: Compact Cover + Track Info */}
+            <div className="flex items-center gap-2 min-w-0 flex-1 pointer-events-none">
+              <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-elevated border border-white/10 shadow">
+                {coverSrc && !coverFailed ? (
+                  <img
+                    src={coverSrc}
+                    alt={currentTrack?.title || "Cover"}
+                    onError={() => setCoverFailed(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-zinc-500">
+                    <Disc3
+                      className={cn(
+                        "h-4 w-4",
+                        isPlaying && "animate-spin text-emerald-400"
+                      )}
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-white leading-tight">
+                  {currentTrack ? currentTrack.title : "Ready to Play"}
+                </div>
+                <div className="truncate text-[10px] text-zinc-400 leading-tight mt-0.5">
+                  {currentTrack ? currentTrack.artist : "Flacify Mini"}
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Compact Transport Controls */}
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={prevTrack}
+                disabled={!currentTrack}
+                className="rounded-md p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                title="Previous (Ctrl+Left)"
+              >
+                <SkipBack className="h-3.5 w-3.5 fill-current" />
+              </button>
+              <button
+                type="button"
+                onClick={togglePlay}
+                disabled={!currentTrack}
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-white text-black hover:scale-105 active:scale-95 transition-transform disabled:opacity-40 cursor-pointer shadow"
+                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+              >
+                {isBuffering ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isPlaying ? (
+                  <Pause className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Play className="h-3.5 w-3.5 fill-current translate-x-[0.5px]" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={nextTrack}
+                disabled={!currentTrack}
+                className="rounded-md p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                title="Next (Ctrl+Right)"
+              >
+                <SkipForward className="h-3.5 w-3.5 fill-current" />
+              </button>
+            </div>
+
+            {/* Top-Right Compact Utility Overlay (PotPlayer Pin, Opacity, Expand, Close) */}
+            <div className="absolute right-1 top-0.5 z-30 flex items-center gap-0.5 rounded-md bg-zinc-950/85 px-1 py-0.5 border border-white/10 opacity-0 group-hover/tiny:opacity-100 transition-opacity">
+              {isDesktop && (
+                <>
+                  <button
+                    type="button"
+                    onClick={cycleOnTopMode}
+                    className={cn(
+                      "relative h-5 w-5 flex items-center justify-center rounded transition-colors cursor-pointer",
+                      prefs.onTopMode === "always"
+                        ? "text-emerald-300 bg-emerald-500/20"
+                        : prefs.onTopMode === "while_playing"
+                          ? "text-sky-300 bg-sky-500/20"
+                          : "text-zinc-400 hover:text-white"
+                    )}
+                    title={`${ON_TOP_LABELS[prefs.onTopMode]} (Click to cycle)`}
+                  >
+                    {prefs.onTopMode === "never" ? (
+                      <PinOff className="h-3 w-3" />
+                    ) : (
+                      <Pin className="h-3 w-3" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={cycleOpacity}
+                    className={cn(
+                      "h-5 w-5 flex items-center justify-center rounded transition-colors cursor-pointer",
+                      prefs.opacity < 1
+                        ? "text-amber-300 bg-amber-500/20"
+                        : "text-zinc-400 hover:text-white"
+                    )}
+                    title={`Opacity: ${Math.round(prefs.opacity * 100)}%`}
+                  >
+                    <Eye className="h-3 w-3" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => applyPreset(PRESETS[1].width, PRESETS[1].height)}
+                className="h-5 w-5 flex items-center justify-center rounded text-zinc-400 hover:text-white cursor-pointer"
+                title="Expand to Micro (328×114)"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRemoteWindow) void exitDesktopMiniPlayer();
+                  else setMiniPlayerOpen(false);
+                }}
+                className="h-5 w-5 flex items-center justify-center rounded text-zinc-400 hover:text-red-300 cursor-pointer"
+                title="Close Mini Player"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+
+            {/* Bottom Edge Interactive Scrubber Bar */}
+            <div className="group/bar absolute inset-x-0 bottom-0 h-2 flex items-end">
+              <div className="w-full h-[3px] group-hover/bar:h-[5px] bg-white/12 transition-[height]">
+                <div
+                  className="h-full bg-emerald-bright"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={effectiveDuration || 100}
+                step={0.5}
+                value={currentTimeSec}
+                disabled={!currentTrack || effectiveDuration <= 0}
+                onChange={(e) => seek(Number(e.target.value))}
+                aria-label="Seek"
+                className="absolute inset-0 w-full opacity-0 cursor-pointer"
+              />
+            </div>
+          </div>
+        ) : tier === "micro" ? (
+          /* MICRO STRIP TIER (96..219px height) */
           <div className="flex-1 min-h-0 flex flex-col justify-between px-3 py-2 overflow-hidden">
             <div className="flex items-center justify-between gap-2.5 min-w-0 flex-1">
               <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -620,7 +902,7 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
                     <span className="truncate text-sm font-semibold text-white">
                       {currentTrack ? currentTrack.title : "Ready to Play"}
                     </span>
-                    {currentTrack?.qualityBadge && (
+                    {currentTrack?.qualityBadge && measuredSize.width >= 300 && (
                       <QualityBadge
                         badge={currentTrack.qualityBadge}
                         className="shrink-0 text-[9px] px-1.5 py-0"
@@ -746,7 +1028,7 @@ export function MiniPlayer({ mode }: MiniPlayerProps) {
                     <h2 className="text-sm font-bold text-white truncate">
                       {currentTrack ? currentTrack.title : "Ready to Play"}
                     </h2>
-                    {currentTrack?.qualityBadge && (
+                    {currentTrack?.qualityBadge && measuredSize.width >= 300 && (
                       <QualityBadge
                         badge={currentTrack.qualityBadge}
                         className="shrink-0 text-[9px] px-1.5 py-0"

@@ -1,28 +1,15 @@
 mod backend_manager;
+#[cfg(target_os = "windows")]
+mod taskbar_controls;
 
 use backend_manager::BackendManager;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Position, RunEvent, Size,
-    WindowEvent,
+    Emitter, LogicalSize, Manager, PhysicalPosition, Position, RunEvent, Size, WindowEvent,
 };
-
-#[derive(Clone, Copy)]
-struct SavedMainWindow {
-    width: u32,
-    height: u32,
-    x: i32,
-    y: i32,
-    maximized: bool,
-}
-
-#[derive(Default)]
-struct MiniPlayerWindowState {
-    saved: Mutex<Option<SavedMainWindow>>,
-}
 
 #[derive(Default)]
 struct AppExitState {
@@ -58,109 +45,56 @@ fn clamp_window_to_work_area(window: &tauri::WebviewWindow, logical_w: f64, logi
 }
 
 #[tauri::command]
-fn enter_mini_player(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, MiniPlayerWindowState>,
+async fn enter_mini_player(
+    app: tauri::AppHandle,
     width: f64,
     height: f64,
     always_on_top: bool,
 ) -> Result<(), String> {
-    if let Ok(mut guard) = state.saved.lock() {
-        if guard.is_none() {
-            let maximized = window.is_maximized().unwrap_or(false);
-            let inner = window.inner_size().unwrap_or(PhysicalSize::new(1360, 860));
-            let pos = window.outer_position().unwrap_or(PhysicalPosition::new(80, 60));
-            *guard = Some(SavedMainWindow {
-                width: inner.width,
-                height: inner.height,
-                x: pos.x,
-                y: pos.y,
-                maximized,
-            });
-        }
+    let clamped_w = width.clamp(210.0, 960.0);
+    let clamped_h = height.clamp(56.0, 960.0);
+
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.unminimize();
+        let _ = mini.show();
+        let _ = mini.set_always_on_top(always_on_top);
+        let _ = mini.set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)));
+        let _ = mini.set_focus();
+        return Ok(());
     }
 
-    if window.is_maximized().unwrap_or(false) {
-        window.unmaximize().map_err(|e| e.to_string())?;
-    }
+    let mini = tauri::WebviewWindowBuilder::new(
+        &app,
+        "mini",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Flacify Mini Player")
+    .inner_size(clamped_w, clamped_h)
+    .min_inner_size(210.0, 56.0)
+    .resizable(true)
+    .decorations(false)
+    .background_color(tauri::window::Color(9, 10, 15, 255))
+    .always_on_top(always_on_top)
+    .center()
+    .build()
+    .map_err(|e| e.to_string())?;
 
-    window
-        .set_min_size(Some(Size::Logical(LogicalSize::new(300.0, 152.0))))
-        .map_err(|e| e.to_string())?;
-
-    let clamped_w = width.clamp(300.0, 960.0);
-    let clamped_h = height.clamp(152.0, 960.0);
-    window
-        .set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)))
-        .map_err(|e| e.to_string())?;
-
-    clamp_window_to_work_area(&window, clamped_w, clamped_h);
-
-    window
-        .set_always_on_top(always_on_top)
-        .map_err(|e| e.to_string())?;
+    let _ = mini.set_focus();
     Ok(())
 }
 
 #[tauri::command]
-fn exit_mini_player(
-    window: tauri::WebviewWindow,
-    state: tauri::State<'_, MiniPlayerWindowState>,
-) -> Result<(), String> {
-    window.set_always_on_top(false).map_err(|e| e.to_string())?;
-
-    window
-        .set_min_size(Some(Size::Logical(LogicalSize::new(1024.0, 680.0))))
-        .map_err(|e| e.to_string())?;
-
-    let snapshot = state
-        .saved
-        .lock()
-        .ok()
-        .and_then(|mut guard| guard.take());
-
-    if let Some(saved) = snapshot {
-        let target_w = saved.width.max(1024);
-        let target_h = saved.height.max(680);
-        window
-            .set_size(Size::Physical(PhysicalSize::new(target_w, target_h)))
-            .map_err(|e| e.to_string())?;
-
-        let (mut restore_x, mut restore_y) = (saved.x, saved.y);
-        if !saved.maximized {
-            if let Ok(Some(monitor)) = window.current_monitor() {
-                let work = monitor.work_area();
-                let max_x =
-                    (work.position.x + work.size.width as i32 - target_w as i32).max(work.position.x);
-                let max_y = (work.position.y + work.size.height as i32 - target_h as i32)
-                    .max(work.position.y);
-                restore_x = restore_x.clamp(work.position.x, max_x);
-                restore_y = restore_y.clamp(work.position.y, max_y);
-            }
-        }
-
-        window
-            .set_position(Position::Physical(PhysicalPosition::new(
-                restore_x, restore_y,
-            )))
-            .map_err(|e| e.to_string())?;
-        if saved.maximized {
-            window.maximize().map_err(|e| e.to_string())?;
-        }
-    } else {
-        window
-            .set_size(Size::Logical(LogicalSize::new(1360.0, 860.0)))
-            .map_err(|e| e.to_string())?;
-        let _ = window.center();
+async fn exit_mini_player(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(mini) = app.get_webview_window("mini") {
+        mini.close().map_err(|e| e.to_string())?;
     }
-
     Ok(())
 }
 
 #[tauri::command]
 fn resize_mini_player(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
-    let clamped_w = width.clamp(300.0, 960.0);
-    let clamped_h = height.clamp(152.0, 960.0);
+    let clamped_w = width.clamp(210.0, 960.0);
+    let clamped_h = height.clamp(56.0, 960.0);
     window
         .set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)))
         .map_err(|e| e.to_string())?;
@@ -174,6 +108,26 @@ fn set_mini_always_on_top(window: tauri::WebviewWindow, pinned: bool) -> Result<
 }
 
 #[tauri::command]
+fn set_mini_opacity(window: tauri::WebviewWindow, opacity: f64) {
+    #[cfg(target_os = "windows")]
+    taskbar_controls::set_window_opacity(&window, opacity);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, opacity);
+}
+
+#[tauri::command]
+fn set_taskbar_playback_state(
+    window: tauri::WebviewWindow,
+    is_playing: bool,
+    has_track: bool,
+) {
+    #[cfg(target_os = "windows")]
+    taskbar_controls::update_taskbar_playback_state(&window, is_playing, has_track);
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, is_playing, has_track);
+}
+
+#[tauri::command]
 fn quit_app(
     app: tauri::AppHandle,
     backend: tauri::State<'_, Arc<BackendManager>>,
@@ -181,6 +135,9 @@ fn quit_app(
 ) {
     exit_state.confirmed.store(true, Ordering::SeqCst);
     backend.shutdown();
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.close();
+    }
     if let Some(tray) = app.tray_by_id("flacify-tray") {
         let _ = tray.set_visible(false);
     }
@@ -210,7 +167,6 @@ pub fn run() {
     let backend_run = backend.clone();
 
     let app = tauri::Builder::default()
-        .manage(MiniPlayerWindowState::default())
         .manage(AppExitState::default())
         .manage(backend_manage)
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -219,26 +175,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "mini" {
+                    let _ = window.app_handle().emit("flacify://exit-mini-player", ());
+                    return;
+                }
+
                 let confirmed = window
                     .try_state::<AppExitState>()
                     .map(|s| s.confirmed.load(Ordering::SeqCst))
                     .unwrap_or(false);
                 if confirmed {
                     return;
-                }
-
-                if let Some(state) = window.try_state::<MiniPlayerWindowState>() {
-                    let in_mini = state
-                        .saved
-                        .lock()
-                        .ok()
-                        .map(|g| g.is_some())
-                        .unwrap_or(false);
-                    if in_mini {
-                        api.prevent_close();
-                        let _ = window.emit("flacify://exit-mini-player", ());
-                        return;
-                    }
                 }
 
                 api.prevent_close();
@@ -253,6 +200,8 @@ pub fn run() {
             exit_mini_player,
             resize_mini_player,
             set_mini_always_on_top,
+            set_mini_opacity,
+            set_taskbar_playback_state,
             quit_app
         ])
         .setup(move |app| {
@@ -308,6 +257,9 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon);
             }
             tray_builder.build(app)?;
+
+            #[cfg(target_os = "windows")]
+            taskbar_controls::init_taskbar_controls(app.handle());
 
             Ok(())
         })

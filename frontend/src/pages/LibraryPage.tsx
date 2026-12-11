@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity,
@@ -90,7 +90,6 @@ export function LibraryPage() {
   const [activeCollection, setActiveCollection] =
     useState<ActiveCollectionState | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sortBy, setSortBy] = useState<LibrarySort>("title");
   const [genreFilter, setGenreFilter] = useState("all");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -114,11 +113,6 @@ export function LibraryPage() {
   const paramType: "playlist" | "album" =
     searchParams.get("type") === "album" ? "album" : "playlist";
 
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 150);
-    return () => window.clearTimeout(t);
-  }, [searchQuery]);
-
   const { data: stats } = useQuery({
     queryKey: ["library", "stats"],
     queryFn: () => api.library.stats(),
@@ -127,51 +121,24 @@ export function LibraryPage() {
   const viewingTrackRows = activeTab === "tracks" || activeCollection !== null;
 
   const { data: tracksData, isLoading: loadingTracks } = useQuery({
-    queryKey: ["library", "tracks", debouncedSearch, genreFilter, sortBy],
-    queryFn: () =>
-      api.library.tracks({
-        search: debouncedSearch,
-        genre: genreFilter,
-        sort: sortBy,
-      }),
+    queryKey: ["library", "tracks"],
+    queryFn: () => api.library.tracks({}),
     enabled: activeTab === "tracks" && activeCollection === null,
+    placeholderData: keepPreviousData,
   });
 
-  const collectionApiSort =
-    sortBy === "track_number" ? "track_count" : sortBy;
-
   const { data: playlistsData, isLoading: loadingPlaylists } = useQuery({
-    queryKey: [
-      "library",
-      "playlists",
-      debouncedSearch,
-      genreFilter,
-      collectionApiSort,
-    ],
-    queryFn: () =>
-      api.library.playlists({
-        search: debouncedSearch,
-        genre: genreFilter,
-        sort: collectionApiSort,
-      }),
+    queryKey: ["library", "playlists"],
+    queryFn: () => api.library.playlists({}),
     enabled: activeTab === "playlists" && activeCollection === null,
+    placeholderData: keepPreviousData,
   });
 
   const { data: albumsData, isLoading: loadingAlbums } = useQuery({
-    queryKey: [
-      "library",
-      "albums",
-      debouncedSearch,
-      genreFilter,
-      collectionApiSort,
-    ],
-    queryFn: () =>
-      api.library.albums({
-        search: debouncedSearch,
-        genre: genreFilter,
-        sort: collectionApiSort,
-      }),
+    queryKey: ["library", "albums"],
+    queryFn: () => api.library.albums({}),
     enabled: activeTab === "albums" && activeCollection === null,
+    placeholderData: keepPreviousData,
   });
 
   const { data: collTracksData, isLoading: loadingCollTracks } = useQuery({
@@ -180,19 +147,14 @@ export function LibraryPage() {
       "collection",
       activeCollection?.type,
       activeCollection?.name,
-      debouncedSearch,
-      genreFilter,
-      sortBy,
     ],
     queryFn: () =>
       api.library.collectionTracks({
         name: activeCollection!.name,
         type: activeCollection!.type,
-        search: debouncedSearch,
-        genre: genreFilter,
-        sort: sortBy,
       }),
     enabled: activeCollection !== null,
+    placeholderData: keepPreviousData,
   });
 
   // Sync URL query params -> Library tab / drilled-in collection
@@ -202,7 +164,6 @@ export function LibraryPage() {
         paramType === "album" ? "albums" : "playlists";
       setActiveTab(targetTab);
       setSearchQuery("");
-      setDebouncedSearch("");
       setSelectedIds(new Set());
       if (paramType === "album") {
         setSortBy((prev) =>
@@ -258,13 +219,145 @@ export function LibraryPage() {
     setSelectedIds(new Set());
   }, [paramCollection, paramType, paramTab, queryClient]);
 
-  const tracks = activeCollection
+  const rawTracks = activeCollection
     ? (collTracksData?.tracks ?? [])
     : (tracksData?.tracks ?? []);
-  const playlists = playlistsData?.playlists ?? [];
-  const albums = albumsData?.albums ?? [];
+  const rawPlaylists = playlistsData?.playlists ?? [];
+  const rawAlbums = albumsData?.albums ?? [];
   const availableGenres =
     stats?.available_genres ?? tracksData?.available_genres ?? [];
+
+  const tracks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const gFilter = genreFilter !== "all" ? genreFilter.toLowerCase() : "";
+    let list = rawTracks;
+    if (q || gFilter) {
+      list = rawTracks.filter((t) => {
+        if (gFilter && !(t.genres ?? []).some((g) => g.toLowerCase() === gFilter)) {
+          return false;
+        }
+        if (q) {
+          return (
+            (t.title || "").toLowerCase().includes(q) ||
+            (t.artist || "").toLowerCase().includes(q) ||
+            (t.album || "").toLowerCase().includes(q) ||
+            (t.collection_name || "").toLowerCase().includes(q)
+          );
+        }
+        return true;
+      });
+    }
+    const sorted = [...list];
+    switch (sortBy) {
+      case "track_number":
+        sorted.sort(
+          (a, b) =>
+            (a.disc_number || 1) - (b.disc_number || 1) ||
+            ((a.track_number || 0) > 0 ? a.track_number! : 9999) -
+              ((b.track_number || 0) > 0 ? b.track_number! : 9999) ||
+            (a.title || "").localeCompare(b.title || "")
+        );
+        break;
+      case "artist":
+        sorted.sort((a, b) => (a.artist || "").localeCompare(b.artist || ""));
+        break;
+      case "duration_asc":
+        sorted.sort((a, b) => (a.duration_ms || 0) - (b.duration_ms || 0));
+        break;
+      case "duration_desc":
+        sorted.sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+        break;
+      case "recent":
+        sorted.sort((a, b) =>
+          (b.downloaded_at || "").localeCompare(a.downloaded_at || "")
+        );
+        break;
+      case "genre":
+        sorted.sort((a, b) => {
+          const ga = (a.genre || "").trim().toLowerCase();
+          const gb = (b.genre || "").trim().toLowerCase();
+          if (Boolean(ga) !== Boolean(gb)) return ga ? -1 : 1;
+          return ga.localeCompare(gb) || (a.artist || "").localeCompare(b.artist || "");
+        });
+        break;
+      default:
+        sorted.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+        break;
+    }
+    return sorted;
+  }, [rawTracks, searchQuery, genreFilter, sortBy]);
+
+  const sortCollectionsList = useCallback(
+    (items: LibraryCollection[], isAlbum: boolean) => {
+      const q = searchQuery.trim().toLowerCase();
+      const gFilter = genreFilter !== "all" ? genreFilter.toLowerCase() : "";
+      let list = items;
+      if (q || gFilter) {
+        list = items.filter((c) => {
+          if (gFilter && !(c.genre || "").toLowerCase().includes(gFilter)) {
+            return false;
+          }
+          if (q) {
+            return (
+              (c.name || "").toLowerCase().includes(q) ||
+              (c.artist || "").toLowerCase().includes(q)
+            );
+          }
+          return true;
+        });
+      }
+      const sorted = [...list];
+      switch (sortBy) {
+        case "track_number":
+          sorted.sort((a, b) => (b.track_count || 0) - (a.track_count || 0));
+          break;
+        case "artist":
+          if (isAlbum) {
+            sorted.sort((a, b) =>
+              (a.artist || "").localeCompare(b.artist || "")
+            );
+          }
+          break;
+        case "duration_asc":
+          sorted.sort(
+            (a, b) => (a.total_size_bytes || 0) - (b.total_size_bytes || 0)
+          );
+          break;
+        case "duration_desc":
+          sorted.sort(
+            (a, b) => (b.total_size_bytes || 0) - (a.total_size_bytes || 0)
+          );
+          break;
+        case "recent":
+          sorted.sort((a, b) =>
+            (b.latest_download || "").localeCompare(a.latest_download || "")
+          );
+          break;
+        case "genre":
+          sorted.sort((a, b) => {
+            const ga = (a.genre || "").trim().toLowerCase();
+            const gb = (b.genre || "").trim().toLowerCase();
+            if (Boolean(ga) !== Boolean(gb)) return ga ? -1 : 1;
+            return ga.localeCompare(gb) || a.name.localeCompare(b.name);
+          });
+          break;
+        default:
+          sorted.sort((a, b) => a.name.localeCompare(b.name));
+          break;
+      }
+      return sorted;
+    },
+    [searchQuery, genreFilter, sortBy]
+  );
+
+  const playlists = useMemo(
+    () => sortCollectionsList(rawPlaylists, false),
+    [rawPlaylists, sortCollectionsList]
+  );
+  const albums = useMemo(
+    () => sortCollectionsList(rawAlbums, true),
+    [rawAlbums, sortCollectionsList]
+  );
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -314,7 +407,6 @@ export function LibraryPage() {
     type: "playlist" | "album"
   ) => {
     setSearchQuery("");
-    setDebouncedSearch("");
     setSelectedIds(new Set());
     if (type === "album" && (sortBy === "title" || sortBy === "recent")) {
       setSortBy("track_number");
@@ -826,7 +918,7 @@ export function LibraryPage() {
               <Skeleton key={i} className="h-16 rounded-xl" />
             ))}
           </div>
-        ) : tracks.length === 0 && !debouncedSearch && genreFilter === "all" && !activeCollection ? (
+        ) : tracks.length === 0 && !searchQuery.trim() && genreFilter === "all" && !activeCollection ? (
           <div className="glass-panel rounded-2xl p-12 text-center space-y-2 border border-dashed border-white/[0.12]">
             <LibraryIcon className="h-8 w-8 mx-auto text-emerald-400/80" />
             <h2 className="text-base font-semibold text-white">

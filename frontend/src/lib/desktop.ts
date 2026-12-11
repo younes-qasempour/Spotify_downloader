@@ -131,12 +131,24 @@ export async function setDesktopAlwaysOnTop(pinned: boolean): Promise<void> {
   await invoke("set_mini_always_on_top", { pinned });
 }
 
+export async function setDesktopMiniOpacity(opacity: number): Promise<void> {
+  if (!isDesktopApp()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_mini_opacity", { opacity });
+}
+
 export async function startDesktopResizeDragging(
   direction: DesktopResizeDirection
 ): Promise<void> {
   if (!isDesktopApp()) return;
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   await getCurrentWindow().startResizeDragging(direction);
+}
+
+export async function startDesktopWindowDragging(): Promise<void> {
+  if (!isDesktopApp()) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  await getCurrentWindow().startDragging();
 }
 
 export async function quitDesktopApp(): Promise<void> {
@@ -172,5 +184,52 @@ export async function listenDesktopCloseRequest(
   const { listen } = await import("@tauri-apps/api/event");
   return listen("flacify://request-close", () => {
     handler();
+  });
+}
+
+export async function setDesktopTaskbarPlaybackState(
+  isPlaying: boolean,
+  hasTrack: boolean
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_taskbar_playback_state", { isPlaying, hasTrack });
+}
+
+export async function listenDesktopMediaControls(handlers: {
+  onPrev: () => void;
+  onToggle: () => void;
+  onNext: () => void;
+}): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  const unlisteners = await Promise.all([
+    listen("flacify://media-prev", () => handlers.onPrev()),
+    listen("flacify://media-toggle", () => handlers.onToggle()),
+    listen("flacify://media-next", () => handlers.onNext()),
+  ]);
+  return () => {
+    for (const unlisten of unlisteners) unlisten();
+  };
+}
+
+export async function emitToDesktopWindow(
+  targetLabel: string,
+  event: string,
+  payload?: unknown
+): Promise<void> {
+  if (!isDesktopApp()) return;
+  const { emitTo } = await import("@tauri-apps/api/event");
+  await emitTo(targetLabel, event, payload);
+}
+
+export async function listenDesktopEvent<T = unknown>(
+  event: string,
+  handler: (payload: T) => void
+): Promise<() => void> {
+  if (!isDesktopApp()) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<T>(event, (ev) => {
+    handler(ev.payload);
   });
 }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckCircle2,
@@ -62,7 +62,6 @@ export function PlaylistsPage() {
   const [runningAutoSync, setRunningAutoSync] = useState(false);
   const [syncingIds, setSyncingIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
 
   const [editingPlaylist, setEditingPlaylist] = useState<SavedPlaylist | null>(null);
   const [deletingPlaylist, setDeletingPlaylist] = useState<SavedPlaylist | null>(null);
@@ -70,17 +69,18 @@ export function PlaylistsPage() {
   const [exportSongsTarget, setExportSongsTarget] = useState<ExportSongsTarget | null>(null);
   const [authorizingSpotify, setAuthorizingSpotify] = useState(false);
 
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 150);
-    return () => window.clearTimeout(t);
-  }, [searchQuery]);
-
   const { data, isLoading } = useQuery({
-    queryKey: ["playlists", debouncedSearch],
-    queryFn: () => api.playlists.list(debouncedSearch),
+    queryKey: ["playlists"],
+    queryFn: () => api.playlists.list(),
+    placeholderData: keepPreviousData,
   });
 
-  const playlists = data?.playlists ?? [];
+  const rawPlaylists = data?.playlists ?? [];
+  const playlists = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return rawPlaylists;
+    return rawPlaylists.filter((p) => (p.name || "").toLowerCase().includes(q));
+  }, [rawPlaylists, searchQuery]);
   const summary = data?.summary;
   const schedule = data?.auto_sync_schedule;
   const spStatus = data?.spotify_status;
@@ -451,7 +451,7 @@ export function PlaylistsPage() {
         <div className="glass-panel rounded-2xl p-12 text-center space-y-2 border border-dashed border-white/[0.12]">
           <ListMusic className="h-8 w-8 mx-auto text-emerald-400/80" />
           <h2 className="text-base font-semibold text-white">
-            {debouncedSearch
+            {searchQuery.trim()
               ? "No saved playlists match your search"
               : "No saved playlists yet"}
           </h2>

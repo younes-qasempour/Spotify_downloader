@@ -9,9 +9,11 @@ interface UseVirtualListOptions {
 export function useVirtualList({
   count,
   itemHeight,
-  overscan = 8,
+  overscan = 5,
 }: UseVirtualListOptions) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<number>(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(460);
 
@@ -20,13 +22,19 @@ export function useVirtualList({
     if (!el) return;
 
     const updateSize = () => {
-      setViewportHeight(el.clientHeight || 460);
+      const next = el.clientHeight || 460;
+      setViewportHeight((prev) => (prev === next ? prev : next));
     };
     updateSize();
 
     const observer = new ResizeObserver(updateSize);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
   }, []);
 
   const totalHeight = count * itemHeight;
@@ -42,7 +50,13 @@ export function useVirtualList({
   }, [totalHeight, viewportHeight]);
 
   const onScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
+    pendingScrollRef.current = e.currentTarget.scrollTop;
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        setScrollTop(pendingScrollRef.current);
+      });
+    }
   }, []);
 
   const rawStart = Math.floor(scrollTop / itemHeight);

@@ -116,7 +116,7 @@ export function TopBar() {
           isDesktopWindowMaximized().then(setMaximized)
         );
       }}
-      className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-canvas/70 px-4 md:px-7 backdrop-blur-xl select-none"
+      className="sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.06] bg-canvas/95 px-4 md:px-7 select-none"
     >
       <div
         data-tauri-drag-region={desktop ? true : undefined}
@@ -199,6 +199,8 @@ export function TopBar() {
           <div className="flex items-center gap-0.5 pl-2 ml-1 border-l border-white/[0.08]">
             <button
               type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => void hideDesktopToTray()}
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-zinc-100 transition-colors cursor-pointer"
               title="Minimize to System Tray"
@@ -208,6 +210,8 @@ export function TopBar() {
             </button>
             <button
               type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => void minimizeDesktopWindow()}
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
               title="Minimize Window"
@@ -217,6 +221,8 @@ export function TopBar() {
             </button>
             <button
               type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() =>
                 void toggleMaximizeDesktopWindow().then(() =>
                   isDesktopWindowMaximized().then(setMaximized)
@@ -234,6 +240,8 @@ export function TopBar() {
             </button>
             <button
               type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => setCloseConfirmOpen(true)}
               className="rounded-lg p-1.5 text-zinc-400 hover:bg-red-500/80 hover:text-white transition-colors cursor-pointer"
               title="Close Window"

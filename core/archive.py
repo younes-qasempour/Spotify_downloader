@@ -299,7 +299,6 @@ class ArchiveManager:
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_isrc ON downloaded_tracks (isrc);")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_downloaded_at ON downloaded_tracks (downloaded_at DESC);")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_file_path ON downloaded_tracks (file_path COLLATE NOCASE);")
-                    conn.execute("CREATE INDEX IF NOT EXISTS idx_downloaded_genre ON downloaded_tracks (genre);")
 
                     # Saved Playlists & Tracks Metadata Store (Decoupled ingestion from downloading)
                     conn.execute("""
@@ -355,6 +354,7 @@ class ArchiveManager:
                         except sqlite3.OperationalError:
                             pass
 
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_downloaded_genre ON downloaded_tracks (genre);")
                     conn.execute("CREATE INDEX IF NOT EXISTS idx_saved_genre ON saved_playlist_tracks (genre);")
 
                     # Check if any backfill is needed before running expensive UPDATE statements
@@ -1288,8 +1288,72 @@ class ArchiveManager:
                                 SET total_tracks = (SELECT COUNT(*) FROM saved_playlist_tracks WHERE playlist_id = saved_playlists.id)
                             """)
 
+            # Also link any 'pending' saved_playlist_tracks that already exist in downloaded_tracks on disk
+            linked_pending = 0
+            try:
+                with self.connection() as conn:
+                    p_sql = "SELECT id, spotify_id, isrc, title, artist FROM saved_playlist_tracks WHERE status = 'pending'"
+                    p_params = []
+                    if playlist_id:
+                        p_sql += " AND playlist_id = ?"
+                        p_params.append(playlist_id)
+                    pending_rows = conn.execute(p_sql, tuple(p_params)).fetchall()
+                    if pending_rows:
+                        dt_rows = conn.execute(
+                            "SELECT spotify_id, isrc, title, artist, file_path, quality_badge, source_type, genre FROM downloaded_tracks"
+                        ).fetchall()
+                        dt_sid, dt_isrc, dt_ta = {}, {}, {}
+                        for dr in dt_rows:
+                            fp = dr["file_path"]
+                            if not fp or not os.path.isfile(fp):
+                                continue
+                            val = (fp, dr["quality_badge"] or "", dr["source_type"] or "", dr["genre"] or "")
+                            if dr["spotify_id"] and not str(dr["spotify_id"]).startswith("local_"):
+                                dt_sid[dr["spotify_id"]] = val
+                            if dr["isrc"]:
+                                dt_isrc[str(dr["isrc"]).strip().upper()] = val
+                            tk = (dr["title"] or "").strip().lower()
+                            ak = (dr["artist"] or "").strip().lower()
+                            if tk and ak:
+                                dt_ta[(tk, ak)] = val
+                                first_a = re.split(r"[,/;]", ak)[0].strip()
+                                if first_a:
+                                    dt_ta.setdefault((tk, first_a), val)
+                        updates = []
+                        for pr in pending_rows:
+                            m = None
+                            if pr["spotify_id"] in dt_sid:
+                                m = dt_sid[pr["spotify_id"]]
+                            elif pr["isrc"] and str(pr["isrc"]).strip().upper() in dt_isrc:
+                                m = dt_isrc[str(pr["isrc"]).strip().upper()]
+                            else:
+                                tk = (pr["title"] or "").strip().lower()
+                                ak = (pr["artist"] or "").strip().lower()
+                                first_a = re.split(r"[,/;]", ak)[0].strip()
+                                m = dt_ta.get((tk, ak)) or dt_ta.get((tk, first_a))
+                            if m:
+                                updates.append((m[0], m[1], m[2], m[3], pr["id"]))
+                        if updates:
+                            with conn:
+                                conn.executemany(
+                                    """
+                                    UPDATE saved_playlist_tracks
+                                    SET status = 'downloaded',
+                                        file_path = ?,
+                                        quality_badge = CASE WHEN COALESCE(quality_badge, '') = '' THEN ? ELSE quality_badge END,
+                                        source_type = CASE WHEN COALESCE(source_type, '') = '' THEN ? ELSE source_type END,
+                                        genre = CASE WHEN COALESCE(genre, '') = '' THEN ? ELSE genre END
+                                    WHERE id = ?
+                                    """,
+                                    updates,
+                                )
+                            linked_pending = len(updates)
+                            repaired += linked_pending
+            except Exception as e_link:
+                logger.debug(f"Pending playlist track linking notice: {e_link}")
+
             if reconciled > 0 or repaired > 0:
-                logger.info(f"Reconciled playlist files: {repaired} repaired, {reconciled} deleted tracks reset to pending.")
+                logger.info(f"Reconciled playlist files: {repaired} repaired ({linked_pending} pending linked), {reconciled} deleted tracks reset to pending.")
             return {"reconciled": reconciled, "repaired": repaired}
         except Exception as e:
             logger.error(f"Failed to reconcile playlist files: {e}")
@@ -1304,7 +1368,7 @@ class ArchiveManager:
         if not os.path.isdir(root_dir):
             return 0
 
-        audio_exts = {".flac", ".mp3", ".opus", ".m4a", ".wav"}
+        audio_exts = {".flac", ".mp3", ".opus", ".ogg", ".m4a", ".wav"}
         indexed_count = 0
 
         try:

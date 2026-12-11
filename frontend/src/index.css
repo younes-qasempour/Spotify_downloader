@@ -45,24 +45,20 @@
 }
 
 .glass-panel {
-  background: rgba(15, 17, 23, 0.78);
-  backdrop-filter: blur(22px) saturate(150%);
-  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  background: rgba(15, 17, 24, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .glass-dock {
   background: linear-gradient(
     180deg,
-    rgba(21, 24, 34, 0.86) 0%,
-    rgba(11, 13, 19, 0.94) 100%
+    rgba(21, 24, 34, 0.96) 0%,
+    rgba(11, 13, 19, 0.98) 100%
   );
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow:
     0 20px 50px -12px rgba(0, 0, 0, 0.75),
-    0 0 42px -18px rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.35);
+    0 0 36px -18px rgba(var(--ambient-r), var(--ambient-g), var(--ambient-b), 0.3);
 }
 
 .ambient-stage-bg {

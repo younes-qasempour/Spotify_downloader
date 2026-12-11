@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckSquare, Search, X } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -64,7 +64,6 @@ export function PlaylistDetailPage() {
   const playTrackList = usePlayerStore((s) => s.playTrackList);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sortBy, setSortBy] = useState<PlaylistSort>("default");
   const [genreFilter, setGenreFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<PlaylistStatusFilter>("all");
@@ -83,35 +82,75 @@ export function PlaylistDetailPage() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastAnchorRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const t = window.setTimeout(() => setDebouncedSearch(searchQuery.trim()), 150);
-    return () => window.clearTimeout(t);
-  }, [searchQuery]);
-
   const { data, isLoading, isError } = useQuery({
-    queryKey: [
-      "playlists",
-      "detail",
-      playlistId,
-      debouncedSearch,
-      sortBy,
-      genreFilter,
-      statusFilter,
-    ],
+    queryKey: ["playlists", "detail", playlistId],
     queryFn: () =>
       api.playlists.detail(playlistId, {
-        search: debouncedSearch,
-        sort: sortBy,
-        genre: genreFilter,
-        status: statusFilter,
-        reconcile: true,
+        reconcile: false,
       }),
     enabled: Boolean(playlistId),
+    placeholderData: keepPreviousData,
   });
 
   const playlist = data?.playlist;
-  const tracks = data?.tracks ?? [];
+  const rawTracks = data?.tracks ?? [];
   const availableGenres = data?.available_genres ?? [];
+
+  const tracks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const gFilter = genreFilter !== "all" ? genreFilter.toLowerCase() : "";
+    let list = rawTracks;
+
+    if (q || gFilter || statusFilter !== "all") {
+      list = rawTracks.filter((t) => {
+        if (statusFilter !== "all") {
+          const isDl = t.status === "downloaded" || Boolean(t.file_exists);
+          if (statusFilter === "downloaded" && !isDl) return false;
+          if (statusFilter === "queued" && t.status !== "queued") return false;
+          if (statusFilter === "pending" && (isDl || t.status === "queued"))
+            return false;
+        }
+        if (gFilter) {
+          const genres = t.genres ?? [];
+          if (!genres.some((g) => g.toLowerCase() === gFilter)) return false;
+        }
+        if (q) {
+          const match =
+            (t.title || "").toLowerCase().includes(q) ||
+            (t.artist || "").toLowerCase().includes(q) ||
+            (t.album || "").toLowerCase().includes(q);
+          if (!match) return false;
+        }
+        return true;
+      });
+    }
+
+    if (sortBy === "default") return list;
+    const sorted = [...list];
+    switch (sortBy) {
+      case "title":
+        sorted.sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+        break;
+      case "artist":
+        sorted.sort((a, b) => (a.artist || "").localeCompare(b.artist || ""));
+        break;
+      case "duration_asc":
+        sorted.sort((a, b) => (a.duration_ms || 0) - (b.duration_ms || 0));
+        break;
+      case "duration_desc":
+        sorted.sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0));
+        break;
+      case "genre":
+        sorted.sort((a, b) => {
+          const ga = (a.genre || "").trim().toLowerCase();
+          const gb = (b.genre || "").trim().toLowerCase();
+          if (Boolean(ga) !== Boolean(gb)) return ga ? -1 : 1;
+          return ga.localeCompare(gb) || (a.artist || "").localeCompare(b.artist || "");
+        });
+        break;
+    }
+    return sorted;
+  }, [rawTracks, searchQuery, genreFilter, statusFilter, sortBy]);
 
   useEffect(() => {
     setSelectedIds((prev) => {

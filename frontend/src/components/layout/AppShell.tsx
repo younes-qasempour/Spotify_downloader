@@ -43,7 +43,6 @@ export function AppShell() {
   useBackendEvents();
 
   const miniPlayerOpen = useAppStore((s) => s.miniPlayerOpen);
-  const toggleMiniPlayer = useAppStore((s) => s.toggleMiniPlayer);
   const desktop = isDesktopApp();
   const wasDesktopMiniRef = useRef(false);
 
@@ -61,22 +60,8 @@ export function AppShell() {
     }
   }, [desktop, miniPlayerOpen]);
 
-  // Global Alt+M shortcut & desktop System Tray toggle
+  // Desktop System Tray & window lifecycle events
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "m") {
-        if (
-          e.target instanceof HTMLElement &&
-          ["input", "textarea", "select"].includes(e.target.tagName.toLowerCase())
-        ) {
-          return;
-        }
-        e.preventDefault();
-        toggleMiniPlayer();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-
     let unlistenToggle = () => {};
     let unlistenExit = () => {};
     let unlistenClose = () => {};
@@ -104,22 +89,11 @@ export function AppShell() {
 
     return () => {
       active = false;
-      window.removeEventListener("keydown", onKeyDown);
       unlistenToggle();
       unlistenExit();
       unlistenClose();
     };
-  }, [desktop, toggleMiniPlayer]);
-
-  if (miniPlayerOpen && desktop) {
-    return (
-      <>
-        <MiniPlayer mode="desktop" />
-        <AudioEngineController />
-        <Toaster theme="dark" position="bottom-right" richColors />
-      </>
-    );
-  }
+  }, [desktop]);
 
   return (
     <div className="flex h-screen supports-[height:100dvh]:h-dvh w-screen overflow-hidden bg-canvas text-zinc-100">

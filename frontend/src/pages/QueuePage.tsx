@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
 import { Link2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -58,7 +58,7 @@ export function QueuePage() {
 
   const [urlInput, setUrlInput] = useState("");
   const [preferredEngine, setPreferredEngine] =
-    useState<PreferredEngine>("auto");
+    useState<PreferredEngine>("melobot");
   const [autoStart, setAutoStart] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -88,6 +88,7 @@ export function QueuePage() {
   const { data, isLoading } = useQuery({
     queryKey: ["queue", debouncedQuery, statusFilter],
     queryFn: () => api.queue.list(debouncedQuery, statusFilter),
+    placeholderData: keepPreviousData,
   });
 
   useEffect(() => {

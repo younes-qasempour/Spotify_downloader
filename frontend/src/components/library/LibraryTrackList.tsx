@@ -76,7 +76,7 @@ export function LibraryTrackList({
     useVirtualList({
       count: tracks.length,
       itemHeight: ITEM_HEIGHT,
-      overscan: 8,
+      overscan: 5,
     });
 
   useEffect(() => {
@@ -167,6 +167,7 @@ export function LibraryTrackList({
                         src={apiUrl(tr.cover_url_local)}
                         alt={tr.title}
                         loading="lazy"
+                        decoding="async"
                         className="absolute inset-0 h-full w-full object-cover"
                         onError={(e) => {
                           e.currentTarget.style.display = "none";

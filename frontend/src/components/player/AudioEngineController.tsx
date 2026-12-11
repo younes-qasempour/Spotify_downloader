@@ -2,20 +2,16 @@ import { useEffect, useRef } from "react";
 import { apiUrl } from "@/api/client";
 import { api } from "@/api/endpoints";
 import { audioEngine } from "@/lib/audioEngine";
+import {
+  emitToDesktopWindow,
+  isDesktopApp,
+  listenDesktopEvent,
+  listenDesktopMediaControls,
+  setDesktopTaskbarPlaybackState,
+} from "@/lib/desktop";
+import { handleSpotifyPlaybackShortcut } from "@/lib/spotifyShortcuts";
 import { useAppStore } from "@/stores/appStore";
 import { usePlayerStore } from "@/stores/playerStore";
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName.toLowerCase();
-  return (
-    tag === "input" ||
-    tag === "textarea" ||
-    tag === "select" ||
-    tag === "button" ||
-    target.isContentEditable
-  );
-}
 
 export function AudioEngineController() {
   const wsStatus = useAppStore((s) => s.wsStatus);
@@ -79,7 +75,14 @@ export function AudioEngineController() {
     const audio = audioEngine.audio;
 
     const onTimeUpdate = () => {
-      usePlayerStore.getState().setCurrentTime(audio.currentTime || 0);
+      const nextTime = audio.currentTime || 0;
+      const st = usePlayerStore.getState();
+      if (Math.abs(nextTime - st.currentTimeSec) >= 0.2 || nextTime === 0) {
+        st.setCurrentTime(nextTime);
+      }
+      if (st.isBuffering && (!audio.paused || audio.readyState >= 3)) {
+        st.setBuffering(false);
+      }
     };
     const onDurationChange = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
@@ -94,15 +97,23 @@ export function AudioEngineController() {
     };
     const onPause = () => {
       const st = usePlayerStore.getState();
+      if (st.isBuffering) st.setBuffering(false);
       if (!audio.ended && st.isPlaying && audio.src) {
         st.setPlaying(false);
       }
     };
     const onWaiting = () => {
-      usePlayerStore.getState().setBuffering(true);
+      if (!audio.paused && audio.readyState < 3) {
+        usePlayerStore.getState().setBuffering(true);
+      }
     };
     const onCanPlay = () => {
       usePlayerStore.getState().setBuffering(false);
+    };
+    const onSeeked = () => {
+      if (audio.paused || audio.readyState >= 3) {
+        usePlayerStore.getState().setBuffering(false);
+      }
     };
     const onEnded = () => {
       const st = usePlayerStore.getState();
@@ -128,6 +139,8 @@ export function AudioEngineController() {
     audio.addEventListener("pause", onPause);
     audio.addEventListener("waiting", onWaiting);
     audio.addEventListener("canplay", onCanPlay);
+    audio.addEventListener("canplaythrough", onCanPlay);
+    audio.addEventListener("seeked", onSeeked);
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("error", onError);
 
@@ -139,6 +152,8 @@ export function AudioEngineController() {
       audio.removeEventListener("pause", onPause);
       audio.removeEventListener("waiting", onWaiting);
       audio.removeEventListener("canplay", onCanPlay);
+      audio.removeEventListener("canplaythrough", onCanPlay);
+      audio.removeEventListener("seeked", onSeeked);
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("error", onError);
     };
@@ -268,20 +283,199 @@ export function AudioEngineController() {
     audioEngine.applyEqualizer(eq);
   }, [eq]);
 
-  // Global Spacebar Play/Pause shortcut
+  // Global Spotify Desktop playback shortcuts (capture phase so Space never clicks focused buttons)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        if (isEditableTarget(e.target)) return;
-        const st = usePlayerStore.getState();
-        if (st.currentTrack) {
-          e.preventDefault();
-          st.togglePlay();
+      handleSpotifyPlaybackShortcut(e);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  // Windows Taskbar Thumbnail Toolbar controls (Previous / Play-Pause / Next)
+  useEffect(() => {
+    let active = true;
+    let cleanup = () => {};
+    void listenDesktopMediaControls({
+      onPrev: () => usePlayerStore.getState().prevTrack(),
+      onToggle: () => usePlayerStore.getState().togglePlay(),
+      onNext: () => usePlayerStore.getState().nextTrack(),
+    }).then((fn) => {
+      if (active) cleanup = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      cleanup();
+    };
+  }, []);
+
+  useEffect(() => {
+    void setDesktopTaskbarPlaybackState(isPlaying, Boolean(currentTrack)).catch(
+      () => {}
+    );
+  }, [isPlaying, currentTrack]);
+
+  // Multi-window Mini Player sync: push diffs to "mini" (avoid re-sending 5k+ queue on every tick)
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+
+    let lastQueue: unknown = null;
+    let lastTrackId: string | null = null;
+    let lastPlaying = false;
+    let lastBuffering = false;
+    let lastVol = -1;
+    let lastMuted = false;
+    let lastShuffle = false;
+    let lastRepeat = "";
+    let lastIndex = -1;
+    let lastTickMs = 0;
+
+    const pushFullState = () => {
+      const st = usePlayerStore.getState();
+      lastQueue = st.queue;
+      lastTrackId = st.currentTrack?.id ?? null;
+      lastPlaying = st.isPlaying;
+      lastBuffering = st.isBuffering;
+      lastVol = st.volume;
+      lastMuted = st.muted;
+      lastShuffle = st.shuffle;
+      lastRepeat = st.repeatMode;
+      lastIndex = st.currentIndex;
+      lastTickMs = performance.now();
+      void emitToDesktopWindow("mini", "flacify://player-state", {
+        currentTrack: st.currentTrack,
+        queue: st.queue,
+        currentIndex: st.currentIndex,
+        isPlaying: st.isPlaying,
+        isBuffering: st.isBuffering,
+        currentTimeSec: st.currentTimeSec,
+        durationSec: st.durationSec,
+        volume: st.volume,
+        muted: st.muted,
+        shuffle: st.shuffle,
+        repeatMode: st.repeatMode,
+      }).catch(() => {});
+    };
+
+    const pushDiffState = () => {
+      if (!useAppStore.getState().miniPlayerOpen) return;
+      const st = usePlayerStore.getState();
+      const trackId = st.currentTrack?.id ?? null;
+      const queueChanged = st.queue !== lastQueue;
+      const metaChanged =
+        queueChanged ||
+        trackId !== lastTrackId ||
+        st.isPlaying !== lastPlaying ||
+        st.isBuffering !== lastBuffering ||
+        st.volume !== lastVol ||
+        st.muted !== lastMuted ||
+        st.shuffle !== lastShuffle ||
+        st.repeatMode !== lastRepeat ||
+        st.currentIndex !== lastIndex;
+
+      if (metaChanged) {
+        lastTrackId = trackId;
+        lastPlaying = st.isPlaying;
+        lastBuffering = st.isBuffering;
+        lastVol = st.volume;
+        lastMuted = st.muted;
+        lastShuffle = st.shuffle;
+        lastRepeat = st.repeatMode;
+        lastIndex = st.currentIndex;
+        lastTickMs = performance.now();
+        const payload: Record<string, unknown> = {
+          currentTrack: st.currentTrack,
+          currentIndex: st.currentIndex,
+          isPlaying: st.isPlaying,
+          isBuffering: st.isBuffering,
+          currentTimeSec: st.currentTimeSec,
+          durationSec: st.durationSec,
+          volume: st.volume,
+          muted: st.muted,
+          shuffle: st.shuffle,
+          repeatMode: st.repeatMode,
+        };
+        if (queueChanged) {
+          lastQueue = st.queue;
+          payload.queue = st.queue;
         }
+        void emitToDesktopWindow("mini", "flacify://player-state", payload).catch(
+          () => {}
+        );
+        return;
+      }
+
+      const now = performance.now();
+      if (now - lastTickMs >= 250) {
+        lastTickMs = now;
+        void emitToDesktopWindow("mini", "flacify://player-state", {
+          currentTimeSec: st.currentTimeSec,
+          durationSec: st.durationSec,
+        }).catch(() => {});
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+
+    const unsubStore = usePlayerStore.subscribe(pushDiffState);
+
+    let active = true;
+    let unlistenReady = () => {};
+    let unlistenAction = () => {};
+
+    void listenDesktopEvent("flacify://mini-ready", () => {
+      pushFullState();
+    }).then((fn) => {
+      if (active) unlistenReady = fn;
+      else fn();
+    });
+
+    void listenDesktopEvent<{ type: string; value?: unknown }>(
+      "flacify://player-action",
+      (action) => {
+        if (!action) return;
+        const st = usePlayerStore.getState();
+        switch (action.type) {
+          case "togglePlay":
+            st.togglePlay();
+            break;
+          case "nextTrack":
+            st.nextTrack();
+            break;
+          case "prevTrack":
+            st.prevTrack();
+            break;
+          case "seek":
+            if (typeof action.value === "number") st.seek(action.value);
+            break;
+          case "setVolume":
+            if (typeof action.value === "number") st.setVolume(action.value);
+            break;
+          case "toggleMute":
+            st.toggleMute();
+            break;
+          case "toggleShuffle":
+            st.toggleShuffle();
+            break;
+          case "cycleRepeat":
+            st.cycleRepeat();
+            break;
+          case "playQueueIndex":
+            if (typeof action.value === "number")
+              st.playQueueIndex(action.value);
+            break;
+        }
+      }
+    ).then((fn) => {
+      if (active) unlistenAction = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unsubStore();
+      unlistenReady();
+      unlistenAction();
+    };
   }, []);
 
   return null;

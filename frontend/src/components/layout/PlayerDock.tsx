@@ -134,7 +134,7 @@ export function PlayerDock() {
               onClick={prevTrack}
               disabled={!currentTrack}
               className="rounded-lg p-1.5 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
-              title="Previous Track"
+              title="Previous Track (Ctrl+Left)"
             >
               <SkipBack className="h-4 w-4 fill-current" />
             </button>
@@ -158,7 +158,7 @@ export function PlayerDock() {
               onClick={nextTrack}
               disabled={!currentTrack}
               className="rounded-lg p-1.5 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
-              title="Next Track"
+              title="Next Track (Ctrl+Right)"
             >
               <SkipForward className="h-4 w-4 fill-current" />
             </button>
@@ -200,7 +200,7 @@ export function PlayerDock() {
                   ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
                   : "text-zinc-400 border-transparent hover:text-white"
               )}
-              title="Studio Mini Player (Alt+M)"
+              title="Studio Mini Player"
             >
               <PictureInPicture2 className="h-4 w-4" />
             </button>
@@ -300,7 +300,7 @@ export function PlayerDock() {
                 ? "text-emerald-bright bg-emerald-500/12"
                 : "text-zinc-400 hover:text-white"
             )}
-            title="Shuffle"
+            title="Shuffle (Ctrl+S)"
           >
             <Shuffle className="h-3.5 w-3.5" />
           </button>
@@ -310,7 +310,7 @@ export function PlayerDock() {
             onClick={prevTrack}
             disabled={!currentTrack}
             className="rounded-lg p-1.5 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
-            title="Previous Track"
+            title="Previous Track (Ctrl+Left)"
           >
             <SkipBack className="h-4 w-4 fill-current" />
           </button>
@@ -336,7 +336,7 @@ export function PlayerDock() {
             onClick={nextTrack}
             disabled={!currentTrack}
             className="rounded-lg p-1.5 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
-            title="Next Track"
+            title="Next Track (Ctrl+Right)"
           >
             <SkipForward className="h-4 w-4 fill-current" />
           </button>
@@ -350,7 +350,7 @@ export function PlayerDock() {
                 ? "text-emerald-bright bg-emerald-500/12"
                 : "text-zinc-400 hover:text-white"
             )}
-            title={`Repeat: ${repeatMode}`}
+            title={`Repeat: ${repeatMode} (Ctrl+R)`}
           >
             {repeatMode === "one" ? (
               <Repeat1 className="h-3.5 w-3.5" />
@@ -442,7 +442,7 @@ export function PlayerDock() {
             type="button"
             onClick={toggleMute}
             className="rounded-lg p-1.5 text-zinc-400 hover:text-white cursor-pointer"
-            title={muted ? "Unmute" : "Mute"}
+            title={muted ? "Unmute (Ctrl+Shift+Down)" : "Mute (Ctrl+Shift+Down)"}
           >
             {muted || volume === 0 ? (
               <VolumeX className="h-4 w-4 text-zinc-500" />
